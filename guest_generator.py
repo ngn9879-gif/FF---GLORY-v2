@@ -1058,8 +1058,9 @@ class AccountGenerator:
                     pass
  	
         _emit(f"Generated {len(results)}/{count} JXE accounts successfully.")
-        return results
         gc.collect()
+        return results
+       
 
 
 if __name__ == "__main__":
