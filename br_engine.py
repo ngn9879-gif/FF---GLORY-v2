@@ -463,7 +463,7 @@ _DNS_CACHE: Dict[str, Tuple[str, float]] = {}
 _DNS_CACHE_TTL = 300.0
 
 def _make_ipv4_http_client() -> httpx.AsyncClient:
-    lim = httpx.Limits(max_connections=150, max_keepalive_connections=60)
+    lim = httpx.Limits(max_connections=30, max_keepalive_connections=10)
     try:
         tr = httpx.AsyncHTTPTransport(verify=False, local_address='0.0.0.0', retries=1)
         return httpx.AsyncClient(verify=False, timeout=10.0, limits=lim, transport=tr)
