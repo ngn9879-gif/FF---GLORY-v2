@@ -15,6 +15,7 @@ import random
 import json
 import time
 import os
+import gc
 import sys
 import uuid
 import threading
@@ -1055,10 +1056,10 @@ class AccountGenerator:
                         results.append(acc)
                 except Exception:
                     pass
- 		import gc
-        gc.collect()
+ 	
         _emit(f"Generated {len(results)}/{count} JXE accounts successfully.")
         return results
+        gc.collect()
 
 
 if __name__ == "__main__":
