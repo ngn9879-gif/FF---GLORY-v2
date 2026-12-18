@@ -1055,7 +1055,8 @@ class AccountGenerator:
                         results.append(acc)
                 except Exception:
                     pass
-
+ 		import gc
+        gc.collect()
         _emit(f"Generated {len(results)}/{count} JXE accounts successfully.")
         return results
 
