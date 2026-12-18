@@ -1045,7 +1045,7 @@ class AccountGenerator:
                 return retry_acc
             return None
 
-        max_workers = min(max(1, count), 4)
+        max_workers = 1
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = [pool.submit(_worker, idx) for idx in range(1, count + 1)]
             for fut in as_completed(futures):
