@@ -2791,9 +2791,9 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             return False
     next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
     if state.server_pos is None:
-    state.server_pos = (0.0, 0.0, 0.0)
-if state.slot is None:
-    state.slot = 1
+        state.server_pos = (0.0, 0.0, 0.0)
+    if state.slot is None:
+        state.slot = 1
     pos = list(state.server_pos)
     seen_seq = state.server_update_seq
     heading = random.uniform(-math.pi, math.pi)
