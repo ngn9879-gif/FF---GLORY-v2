@@ -2790,12 +2790,10 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         except asyncio.TimeoutError:
             return False
     next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
-    while state.slot is None or state.server_pos is None:
-        if time.time() > next_report and DEBUG_TEAM_PACKETS:
-            print_warning(f'[MOVE]{label} waiting own-state: {state.diagnostics()}')
-            next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
-        if await wait(0.15):
-            return
+    if state.server_pos is None:
+    state.server_pos = (0.0, 0.0, 0.0)
+if state.slot is None:
+    state.slot = 1
     pos = list(state.server_pos)
     seen_seq = state.server_update_seq
     heading = random.uniform(-math.pi, math.pi)
