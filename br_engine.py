@@ -129,11 +129,11 @@ BR_MODE_ID = 1
 BR_MAP_ID = 1
 ANTI_AFK_MIN_INTERVAL = 1.8
 ANTI_AFK_MAX_INTERVAL = 3.5
-MATCH_SEARCH_TIMEOUT = 45.0
+MATCH_SEARCH_TIMEOUT = 120.0
 MATCH_WATCHDOG_CHECK = 10.0
 REGION_ROTATION_LIST = ['ID', 'SG', 'TH', 'MY', 'VN', 'PH']
 REGION_ROTATE_EVERY_N = 2
-MAX_SEARCH_ATTEMPTS = 12
+MAX_SEARCH_ATTEMPTS = 15
 SAFE_PLAY_MODE = True
 BYPASS_TIMING_JITTER = True
 BYPASS_PACKET_JITTER = True
@@ -4654,7 +4654,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 async with ts['lock']:
                                     ts['search_started_at'] = now_cd
                                 last_start_sent_at = time.time()
-                        elif 2.5 <= _q_age < 8.0 and ts.get('resent_sm_epoch') != my_epoch:
+                        elif 2.5 <= _q_age < 120.0 and ts.get('resent_sm_epoch') != my_epoch:
                             ts['resent_sm_epoch'] = my_epoch
                             oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                             try:
@@ -4665,7 +4665,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             except Exception:
                                 pass
                             last_start_sent_at = time.time()
-                        elif _q_age >= 8.0:
+                        elif _q_age >= 120.0:
                             await _trigger_squad_restart(ts, 'No 0300 queue ACK -> rebuilding team', rotate_leader=True)
                             break
                 except Exception as e:
