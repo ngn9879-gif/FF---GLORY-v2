@@ -4275,7 +4275,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     print_info(f'[SQUAD] Waiting for full squad ({n}/{TEAM_BOTS} online) before creating team...')
                     wait_log_at = time.time()
                 try:
-                    await asyncio.wait_for(peers_ev.wait(), timeout=0.04 if is_leader else 0.08)
+                    await asyncio.sleep(0.05 if is_leader else 0.1)
                 except asyncio.TimeoutError:
                     pass
             if not _team_active['flag'] or ts.get('epoch') != my_epoch:
