@@ -114,7 +114,7 @@ GLORY_FILE = os.path.join(CURRENT_DIR, 'glory.json')
 TEAMS_DIR = os.path.join(CURRENT_DIR, 'teams')
 TOKEN_CACHE_TTL = 21600
 START_MATCH_INTERVAL = 0.015
-NEW_MATCH_DELAY = 2
+NEW_MATCH_DELAY = 0.05
 MAX_CONCURRENT_MATCHES = 0
 ENABLE_UDP_SHARDING = False
 UDP_SHARD_WORKERS = min(6, max(2, os.cpu_count() or 4))
@@ -4619,55 +4619,16 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 print_info(f'[SEARCH] [{_grp_lbl}] Active match ended -> searching next BR Ranked match ({current_search_region}, 4/4 squad)...')
                         except Exception:
                             pass
-                    elif not ts.get('queue_acked') and not ts.get('pk_code') and last_start_sent_at > 0.0:
-                        _cd_at = float(ts.get('queue_cooldown_at', 0.0) or 0.0)
-                        _last_rx = float(ts.get('last_cooldown_rx_at', 0.0) or 0.0)
-                        _cd_seen = bool(ts.get('queue_cooldown_seen', False)) and (_last_rx > 0.0 and (time.time() - _last_rx) < 10.0)
-                        _q_age = time.time() - last_start_sent_at
-                        _any_live_match = await _get_match_count(uid_str) > 0
-                        if not _any_live_match:
-                            async with ts['lock']:
-                                _pids_q = list(ts['peers'].keys())
-                            for _pq in _pids_q:
-                                if await _get_match_count(_pq) > 0:
-                                    _any_live_match = True
-                                    break
-                        if _cd_at > 0.0 or (MAX_CONCURRENT_MATCHES <= 0 and (_any_live_match or _cd_seen)):
-                            _poll_gap = 2.5 if _cd_at > 0.0 else 3.0
-                            if _q_age >= _poll_gap:
-                                oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
-                                async with ts['lock']:
-                                    ts['ready_seq'] = int(ts.get('ready_seq', 0)) + 1
-                                    ts['queue_cooldown_at'] = 0.0
-                                    if not _any_live_match and _cd_at == 0.0 and _last_rx > 0.0 and (time.time() - _last_rx) >= 10.0:
-                                        ts['queue_cooldown_seen'] = False
-                                await asyncio.sleep(0.05)
-                                try:
-                                    if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
-                                        _writer_ref['w'].write(ready_for_game(int(oid), current_key, current_iv, region=account_region))
-                                        _writer_ref['w'].write(start_match_team(int(oid), current_key, current_iv, region=account_region))
-                                        await _writer_ref['w'].drain()
-                                except Exception:
-                                    pass
-                                now_cd = asyncio.get_running_loop().time()
-                                _search_started_at['t'] = now_cd
-                                async with ts['lock']:
-                                    ts['search_started_at'] = now_cd
+                    elif (time.time() - last_start_sent_at) >= 12.0:
+                        oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
+                        try:
+                            if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
+                                _writer_ref['w'].write(ready_for_game(int(oid), current_key, current_iv, region=account_region))
+                                _writer_ref['w'].write(start_match_team(int(oid), current_key, current_iv, region=account_region))
+                                await _writer_ref['w'].drain()
                                 last_start_sent_at = time.time()
-                        elif 2.5 <= _q_age < 120.0 and ts.get('resent_sm_epoch') != my_epoch:
-                            ts['resent_sm_epoch'] = my_epoch
-                            oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
-                            try:
-                                if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
-                                    _writer_ref['w'].write(ready_for_game(int(oid), current_key, current_iv, region=account_region))
-                                    _writer_ref['w'].write(start_match_team(int(oid), current_key, current_iv, region=account_region))
-                                    await _writer_ref['w'].drain()
-                            except Exception:
-                                pass
-                            last_start_sent_at = time.time()
-                        elif _q_age >= 120.0:
-                            await _trigger_squad_restart(ts, 'No 0300 queue ACK -> rebuilding team', rotate_leader=True)
-                            break
+                        except Exception:
+                            pass
                 except Exception as e:
                     if DEBUG_TEAM_PACKETS:
                         print_warning(f'[SQUAD] start err: {e}')
