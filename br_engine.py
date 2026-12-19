@@ -4713,7 +4713,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         _cev = ts.get('confirmed_event')
                         if _cev is not None:
                             try:
-                                await asyncio.wait_for(_cev.wait(), timeout=0.2)
+                                await asyncio.sleep(0.15)
                             except asyncio.TimeoutError:
                                 pass
                         else:
