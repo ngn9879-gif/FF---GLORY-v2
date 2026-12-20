@@ -2620,6 +2620,15 @@ class MoveState:
         self.last_parse_at = 0.0
         self.sync_time_cmd = MSG_SYNC_SERVER_TIME
         self.sync_move_cmd = MSG_PLAYER_STATE_SYNC
+        # Simple movement/server-reply logging (summary only, no RAW hex flood).
+        self.movement_sent = 0
+        self.movement_send_errors = 0
+        self.last_movement_log_at = 0.0
+        self.server_packets = 0
+        self.last_server_cmd = None
+        self.last_server_len = 0
+        self.last_server_log_at = 0.0
+        self.position_known = False
 
     def diagnostics(self):
         top = ', '.join((f'{c}x{n}' for c, n in self.cmd_counts.most_common(10))) or 'none'
@@ -2663,6 +2672,7 @@ class MoveState:
         self.server_vel_y = zigzag_decode(v[12])
         self.server_physx_state = v[14]
         self.server_update_seq += 1
+        self.position_known = True
 
 _LIVE_UDP_GAMES = 0
 _GLOBAL_SHARD_LIVE = 0
@@ -2842,7 +2852,7 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
                 stick = (ux * 100, 0.0, uz * 100)
                 move_input = (stick[0], stick[2])
                 speed = AUTO_MOVE_RUN_SPEED * random.uniform(0.85, 1.05)
-                step = speed * dt_ms / 100.0
+                step = speed * dt_ms / 1000.0
                 vel = (ux * speed, 0, uz * speed)
                 pose = 2
                 pos[0] += ux * step
@@ -2857,9 +2867,21 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             res = _udp_send(loop, sock, pkt, (ip, port))
             if res is not None:
                 await res
+            state.movement_sent += 1
         except Exception as e:
+            state.movement_send_errors += 1
             if DEBUG_TEAM_PACKETS:
                 print_warning(f'[MOVE]{label} send err: {e}')
+        if now - state.last_movement_log_at >= 5.0:
+            state.last_movement_log_at = now
+            _known = 'হ্যাঁ' if state.position_known else 'না (অনুমান করে পাঠাচ্ছে)'
+            print_info(
+                f'[MOVEMENT{label}] request পাঠানো হয়েছে: মোট {state.movement_sent} বার | '
+                f'bot-এর হিসাবের জায়গা: ({int(pos[0])}, {int(pos[1])}, {int(pos[2])}) | '
+                f'server-এর বলা জায়গা: {state.server_pos} | '
+                f'অবস্থা নম্বর: {px_state} | আসল জায়গা জানা আছে: {_known} | '
+                f'পাঠাতে ভুল: {state.movement_send_errors} বার'
+            )
         if await wait(bypass_packet_jitter(_adaptive_move_interval(), 0.2)):
             return
 
@@ -2923,17 +2945,25 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             nonlocal last_activity, last_game_activity, has_seen_game_sync, consecutive_resets, ack_state, hello_acked, hello_acked_at, join_match_rcv, rudp_highest_oid, completed, local_closed
             global _ZONE_CAP_LOGGED
             
-            # এই অংশটুকু বসাও (এখানে Colors.WARNING ব্যবহার করেছি যাতে এরর না দেয়):
-            if len(resp) > 0:
-                print_colored(f"[DEBUG] সার্ভার ডাটা দিয়েছে: {len(resp)} বাইট", Colors.CYAN)
-                print_colored(f"[RAW]: {resp.hex()}", Colors.WARNING)
-
             if local_closed or not resp:
                 return
+            move_state.server_packets += 1
+            move_state.last_server_len = len(resp)
             _want_cmds = _UDP_ZONE_CAPTURE_CMDS if (CAPTURE_SAFEZONE_PACKETS and match_index == 1 and _ZONE_CAP_LOGGED < 12) else _UDP_NEEDED_CMDS
             frame = _sync_decode_packet(resp, udp_key_bytes, match_code, needed_cmds=_want_cmds)
             if not frame:
+                move_state.undecoded += 1
+                _now_log = time.time()
+                if _now_log - move_state.last_server_log_at >= 5.0:
+                    move_state.last_server_log_at = _now_log
+                    print_warning(
+                        f'[SERVER উত্তর #{match_index}] উত্তর এসেছে কিন্তু বোঝা যায়নি | '
+                        f'শেষ packet: {len(resp)} বাইট | মোট উত্তর: {move_state.server_packets}টি | '
+                        f'না-বোঝা উত্তর: {move_state.undecoded}টি | '
+                        f'movement request পাঠানো হয়েছে: {move_state.movement_sent} বার'
+                    )
                 return
+            move_state.last_server_cmd = frame['cmd']
             now_pkt = time.time()
             last_activity = now_pkt
             consecutive_resets = 0
@@ -2942,6 +2972,18 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             except Exception:
                 pass
             cmd = frame['cmd']
+            _now_log = time.time()
+            if _now_log - move_state.last_server_log_at >= 5.0:
+                move_state.last_server_log_at = _now_log
+                _cmd_name = MESSAGE_ID_TO_NAME.get(cmd, 'অজানা')
+                _top = ', '.join((f'{c} নম্বর x{n}' for c, n in move_state.cmd_counts.most_common(5))) or 'নেই'
+                print_info(
+                    f'[SERVER উত্তর #{match_index}] শেষ উত্তর: {cmd} নম্বর ({_cmd_name}), {len(resp)} বাইট | '
+                    f'মোট উত্তর: {move_state.server_packets}টি | বেশি আসা উত্তর: {_top} | '
+                    f'server-এর বলা bot-এর জায়গা: {move_state.server_pos} | '
+                    f'অবস্থা নম্বর: {move_state.server_physx_state} | '
+                    f'movement request পাঠানো হয়েছে: {move_state.movement_sent} বার'
+                )
             if cmd in (20000, 20001, 20011, 20038):
                 move_state.sync_time_cmd = 20000
                 move_state.sync_move_cmd = 20001
