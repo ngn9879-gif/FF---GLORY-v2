@@ -2686,31 +2686,79 @@ def _xor_cipher_decrypt(key, cmd, body):
             i += 1
     return bytes(out), nonce
 
-def _trial_state_decodings(content, key, cmd=20001):
-    """Log-only test: open a flags=16 player-state body with the real XOR rule.
+def _session_key_candidates(udp_key):
+    """Candidate session keys derived from the static cmd447 string s.
 
-    Reports whether the verification tag matches (i.e. whether udp_key is the
-    right key) and, if so, the first varints so slot/position layout can be
-    confirmed. Never logs the key itself. Movement is not changed.
+    The real client generates s (64-char hex) and a 16-byte session key in
+    antihack; s goes to the server in cmd447 and the server derives the same
+    key. The bot sends a captured static s (_OB56_JOIN_PREPARE_EXT_HEX), so
+    try common derivations of s and let the XOR tag decide. Labels only are
+    logged, never s or any key.
+    """
+    try:
+        ext = bytes.fromhex(_OB56_JOIN_PREPARE_EXT_HEX)
+        s_ascii = ext[3:67]
+        s_bytes = bytes.fromhex(s_ascii.decode('ascii'))
+    except Exception:
+        return []
+    if len(s_ascii) != 64 or len(s_bytes) != 32:
+        return []
+    cands = [
+        ('s-এর প্রথম অর্ধেক', s_bytes[:16]),
+        ('s-এর শেষ অর্ধেক', s_bytes[16:]),
+        ('s-এর দুই অর্ধেক XOR', bytes(a ^ b for a, b in zip(s_bytes[:16], s_bytes[16:]))),
+        ('MD5(s লেখা)', hashlib.md5(s_ascii).digest()),
+        ('MD5(s বাইট)', hashlib.md5(s_bytes).digest()),
+        ('MD5(s বড় হাতের লেখা)', hashlib.md5(s_ascii.upper()).digest()),
+        ('SHA256(s লেখা) প্রথম অর্ধেক', hashlib.sha256(s_ascii).digest()[:16]),
+        ('SHA256(s লেখা) শেষ অর্ধেক', hashlib.sha256(s_ascii).digest()[16:]),
+        ('SHA256(s বাইট) প্রথম অর্ধেক', hashlib.sha256(s_bytes).digest()[:16]),
+        ('SHA256(s বাইট) শেষ অর্ধেক', hashlib.sha256(s_bytes).digest()[16:]),
+        ('SHA1(s লেখা) প্রথম অংশ', hashlib.sha1(s_ascii).digest()[:16]),
+        ('SHA1(s বাইট) প্রথম অংশ', hashlib.sha1(s_bytes).digest()[:16]),
+        ('MD5(s বাইট উল্টো)', hashlib.md5(s_bytes[::-1]).digest()),
+    ]
+    if udp_key and len(udp_key) >= 16:
+        uk = bytes(udp_key[:16])
+        cands += [
+            ('MD5(s বাইট + udp_key)', hashlib.md5(s_bytes + uk).digest()),
+            ('MD5(udp_key + s বাইট)', hashlib.md5(uk + s_bytes).digest()),
+            ('MD5(s লেখা + udp_key)', hashlib.md5(s_ascii + uk).digest()),
+            ('s প্রথম অর্ধেক XOR udp_key', bytes(a ^ b for a, b in zip(s_bytes[:16], uk))),
+            ('MD5(s লেখা) XOR udp_key', bytes(a ^ b for a, b in zip(hashlib.md5(s_ascii).digest(), uk))),
+        ]
+    return cands
+
+def _trial_state_decodings(content, key, cmd=20001):
+    """Log-only test: try candidate session keys on a flags=16 state body.
+
+    udp_key already failed the tag check live. Now try derivations of the
+    static cmd447 string s; the XOR verification tag decides which (if any)
+    is the real session key. Logs only the winning label + first varints,
+    never s or any key. Movement is not changed.
     """
     if not content:
         return 'খালি'
     if not key or len(key) < 16:
         return 'চাবি নেই বা ছোট'
-    try:
-        plain, nonce = _xor_cipher_decrypt(key, cmd, content)
-    except Exception as exc:
-        return f'আসল নিয়মে খুলতে গিয়ে ভুল: {type(exc).__name__}'
-    if plain is None:
-        return f'যাচাই সিল মেলেনি (nonce={nonce:#010x}) — এই চাবি দিয়ে খোলে না, আলাদা চাবি লাগতে পারে'
-    try:
-        nums = read_varints(plain)[:16]
-    except Exception:
-        nums = 'পড়া যায়নি'
-    return (
-        f'যাচাই সিল মিলেছে (nonce={nonce:#010x}) | খোলা খবরের লম্বা={len(plain)} | '
-        f'খোলা শুরু={plain[:24].hex()} | সংখ্যা={nums}'
-    )
+    tried = 0
+    for label, cand in [('আগের udp_key', bytes(key[:16]))] + _session_key_candidates(key):
+        tried += 1
+        try:
+            plain, nonce = _xor_cipher_decrypt(cand, cmd, content)
+        except Exception:
+            continue
+        if plain is None:
+            continue
+        try:
+            nums = read_varints(plain)[:16]
+        except Exception:
+            nums = 'পড়া যায়নি'
+        return (
+            f'যাচাই সিল মিলেছে! চাবির নিয়ম: {label} (nonce={nonce:#010x}) | '
+            f'খোলা খবরের লম্বা={len(plain)} | খোলা শুরু={plain[:24].hex()} | সংখ্যা={nums}'
+        )
+    return f'কোনো নিয়মেই সিল মেলেনি ({tried}টি নিয়ম পরীক্ষা করা হয়েছে)'
 
 class MoveState:
 
