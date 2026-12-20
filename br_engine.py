@@ -2339,11 +2339,7 @@ async def build_match_startup_packets(token, udp_key, match_code, account_id, bl
     tg = _sync_uleb_encode(int(account_id)) + _sync_uleb_encode(int(block_val)) + _sync_uleb_encode(1) + _sync_uleb_encode(int(mode_id)) + _sync_uleb_encode(int(block_val)) + _sync_uleb_encode(int(map_id)) + mid
     process = _sync_sv_frame(94, match_code, 2, 447, 0, 1, garena420, udp_key)
     if _is_ob56:
-        _ext = bytes.fromhex(_OB56_JOIN_PREPARE_EXT_HEX)
-        # Test: empty session string in cmd447, so the server may not
-        # activate the session cipher and may fall back to udp_key.
-        _ext_nos = _ext[:1] + b'\x00' + _ext[67:]
-        process_ext = _sync_sv_frame(95, match_code, 2, 447, 1, 1, _ext_nos, udp_key)
+        process_ext = _sync_sv_frame(95, match_code, 2, 447, 1, 1, bytes.fromhex(_OB56_JOIN_PREPARE_EXT_HEX), udp_key)
         loading = _sync_sv_frame(90, match_code, 2, 448, 2, 1, tg, udp_key)
         return (f'{process.hex()}|{process_ext.hex()}', loading.hex())
     loading = _sync_sv_frame(90, match_code, 2, 448, 1, 1, tg, udp_key)
@@ -3048,14 +3044,13 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             state.movement_sent += 1
         except Exception as e:
             state.movement_send_errors += 1
-            if DEBUG_TEAM_PACKETS:
-                print_warning(f'[MOVE]{label} send err: {e}')
-        if now - state.last_movement_log_at >= 10.0:
+            if state.movement_send_errors == 1 or state.movement_send_errors % 100 == 0:
+                print_warning(f'[MOVEMENT{label}] পাঠাতে ভুল (মোট {state.movement_send_errors} বার): {e}')
+        if now - state.last_movement_log_at >= 60.0:
             state.last_movement_log_at = now
             _known = 'হ্যাঁ' if state.position_known else 'না (অনুমান করে পাঠাচ্ছে)'
             print_info(
-                f'[MOVEMENT{label}] request পাঠানো হয়েছে: মোট {state.movement_sent} বার | '
-                f'bot-এর হিসাবের জায়গা: ({int(pos[0])}, {int(pos[1])}, {int(pos[2])}) | '
+                f'[MOVEMENT{label}] request: মোট {state.movement_sent} বার | '
                 f'server-এর বলা জায়গা: {state.server_pos} | '
                 f'অবস্থা নম্বর: {px_state} | আসল জায়গা জানা আছে: {_known} | '
                 f'পাঠাতে ভুল: {state.movement_send_errors} বার'
@@ -3132,7 +3127,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             if not frame:
                 move_state.undecoded += 1
                 _now_log = time.time()
-                if _now_log - move_state.last_server_log_at >= 10.0:
+                if _now_log - move_state.last_server_log_at >= 60.0:
                     move_state.last_server_log_at = _now_log
                     print_warning(
                         f'[SERVER উত্তর #{match_index}] উত্তর এসেছে কিন্তু বোঝা যায়নি | '
@@ -3151,30 +3146,15 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                 pass
             cmd = frame['cmd']
             _now_log = time.time()
-            if cmd in (20001, 20012) and _now_log - move_state.last_trial_log_at >= 60.0:
-                move_state.last_trial_log_at = _now_log
-                _body = frame.get('content') or b''
-                print_warning(
-                    f'[পরীক্ষা #{match_index}] {cmd} নম্বর জায়গার খবর খোলার চেষ্টা | '
-                    f'লম্বা={len(_body)} | চাবির লম্বা={len(udp_key_bytes)} | '
-                    f'আসল শুরু={_body[:14].hex()} | '
-                    f'{_trial_state_decodings(_body, udp_key_bytes, cmd)}'
-                )
-            if _now_log - move_state.last_server_log_at >= 10.0:
+            if _now_log - move_state.last_server_log_at >= 60.0:
                 move_state.last_server_log_at = _now_log
                 _cmd_name = MESSAGE_ID_TO_NAME.get(cmd, 'অজানা')
-                _top = ', '.join((f'{c} নম্বর x{n}' for c, n in move_state.cmd_counts.most_common(5))) or 'নেই'
-                _samples = '; '.join((
-                    f'{c} নম্বর: flags={s[0]}, লম্বা={s[1]}, শুরু={s[2]}'
-                    for c, s in sorted(move_state.state_samples.items())
-                )) or 'এখনো আসেনি'
                 print_info(
-                    f'[SERVER উত্তর #{match_index}] শেষ উত্তর: {cmd} নম্বর ({_cmd_name}), {len(resp)} বাইট | '
-                    f'মোট উত্তর: {move_state.server_packets}টি | বেশি আসা উত্তর: {_top} | '
-                    f'server-এর বলা bot-এর জায়গা: {move_state.server_pos} | '
+                    f'[SERVER উত্তর #{match_index}] শেষ উত্তর: {cmd} নম্বর ({_cmd_name}) | '
+                    f'মোট উত্তর: {move_state.server_packets}টি | না-বোঝা: {move_state.undecoded}টি | '
+                    f'server-এর বলা জায়গা: {move_state.server_pos} | '
                     f'অবস্থা নম্বর: {move_state.server_physx_state} | '
-                    f'movement request পাঠানো হয়েছে: {move_state.movement_sent} বার | '
-                    f'জায়গার খবরের নমুনা: {_samples} | '
+                    f'movement request: {move_state.movement_sent} বার | '
                     f'জায়গা না-পাওয়ার কারণ: {move_state.last_state_reject}'
                 )
             if cmd in (20000, 20001, 20011, 20038):
