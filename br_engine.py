@@ -2339,7 +2339,11 @@ async def build_match_startup_packets(token, udp_key, match_code, account_id, bl
     tg = _sync_uleb_encode(int(account_id)) + _sync_uleb_encode(int(block_val)) + _sync_uleb_encode(1) + _sync_uleb_encode(int(mode_id)) + _sync_uleb_encode(int(block_val)) + _sync_uleb_encode(int(map_id)) + mid
     process = _sync_sv_frame(94, match_code, 2, 447, 0, 1, garena420, udp_key)
     if _is_ob56:
-        process_ext = _sync_sv_frame(95, match_code, 2, 447, 1, 1, bytes.fromhex(_OB56_JOIN_PREPARE_EXT_HEX), udp_key)
+        _ext = bytes.fromhex(_OB56_JOIN_PREPARE_EXT_HEX)
+        # Test: empty session string in cmd447, so the server may not
+        # activate the session cipher and may fall back to udp_key.
+        _ext_nos = _ext[:1] + b'\x00' + _ext[67:]
+        process_ext = _sync_sv_frame(95, match_code, 2, 447, 1, 1, _ext_nos, udp_key)
         loading = _sync_sv_frame(90, match_code, 2, 448, 2, 1, tg, udp_key)
         return (f'{process.hex()}|{process_ext.hex()}', loading.hex())
     loading = _sync_sv_frame(90, match_code, 2, 448, 1, 1, tg, udp_key)
