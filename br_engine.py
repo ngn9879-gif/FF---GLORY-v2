@@ -3063,7 +3063,13 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
         await asyncio.sleep(bypass_hello_delay())
         hello_tag = f'{account_id}_{random.randint(1000, 9999)}'
         hello = _sync_build_hello_packet(hello_tag, udp_key_bytes, match_code)
-        transport.sendto(bytes.fromhex(hello), (rip, port))
+        # UDP Handshake
+        try:
+            print_info(f'[MATCH #{match_index}] হ্যান্ডশেক পাঠাচ্ছি...')
+            transport.sendto(bytes.fromhex(hello), (rip, port))
+        except Exception as e:
+            print_error(f"[হ্যান্ডশেক ফেইল] সার্ভারের সাথে কথা বলা যাচ্ছে না: {str(e)}")
+            
         ping_task = asyncio.create_task(keepalive_ping(transport, rip, port, udp_key_bytes, match_code, ping_stop))
         last_activity = time.time()
         last_hello_retry = last_activity
