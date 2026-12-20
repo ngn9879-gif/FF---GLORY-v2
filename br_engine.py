@@ -2923,11 +2923,10 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             nonlocal last_activity, last_game_activity, has_seen_game_sync, consecutive_resets, ack_state, hello_acked, hello_acked_at, join_match_rcv, rudp_highest_oid, completed, local_closed
             global _ZONE_CAP_LOGGED
             
-            # --- নতুন লগ কোড শুরু ---
+            # এই অংশটুকু বসাও (এখানে Colors.WARNING ব্যবহার করেছি যাতে এরর না দেয়):
             if len(resp) > 0:
-                print_colored(f"[DEBUG] সার্ভার থেকে ডাটা পেয়েছি! সাইজ: {len(resp)} বাইট", Colors.CYAN)
-                print_colored(f"[RAW DATA] {resp.hex()}", Colors.YELLOW)
-            # --- নতুন লগ কোড শেষ ---
+                print_colored(f"[DEBUG] সার্ভার ডাটা দিয়েছে: {len(resp)} বাইট", Colors.CYAN)
+                print_colored(f"[RAW]: {resp.hex()}", Colors.WARNING)
 
             if local_closed or not resp:
                 return
