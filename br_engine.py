@@ -2601,6 +2601,34 @@ AUTO_MOVE_TURN_PER_TICK = 18.0
 AUTO_MOVE_RADIUS = 2500.0
 ENABLE_LEGACY_ANTI_AFK_FIRE = True
 
+def _trial_state_decodings(content, key):
+    """Try candidate unwrapping rules on a flags=16 player-state body.
+
+    Log-only diagnostic: returns a short summary of each candidate head and
+    its first varints, so we can see which rule yields a sane slot/position.
+    Never logs the key itself.
+    """
+    if not content:
+        return 'খালি'
+    cands = []
+    if key:
+        cands.append(('চাবি-ঘুরিয়ে', bytes((b ^ key[i % len(key)]) for i, b in enumerate(content))))
+        cands.append(('এক-চাবি', bytes((b ^ key[0]) for b in content)))
+        if len(content) >= 8:
+            try:
+                cands.append(('তালা', _sync_tea_cbc_decrypt(content[:len(content) // 8 * 8], key)))
+            except Exception:
+                pass
+    parts = []
+    for name, body in cands:
+        try:
+            nums = read_varints(body)[:6]
+        except Exception:
+            nums = 'পড়া যায়নি'
+        parts.append(f'{name}: {body[:14].hex()} সংখ্যা={nums}')
+    return ' | '.join(parts) or 'চাবি নেই'
+
+
 class MoveState:
 
     def __init__(self):
@@ -2631,6 +2659,7 @@ class MoveState:
         self.position_known = False
         self.state_samples = {}
         self.last_state_reject = 'এখনো নিজের জায়গার খবর আসেনি'
+        self.last_trial_log_at = 0.0
 
     def diagnostics(self):
         top = ', '.join((f'{c}x{n}' for c, n in self.cmd_counts.most_common(10))) or 'none'
@@ -2987,6 +3016,15 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                 pass
             cmd = frame['cmd']
             _now_log = time.time()
+            if cmd in (20001, 20012) and _now_log - move_state.last_trial_log_at >= 60.0:
+                move_state.last_trial_log_at = _now_log
+                _body = frame.get('content') or b''
+                print_warning(
+                    f'[পরীক্ষা #{match_index}] {cmd} নম্বর জায়গার খবর খোলার চেষ্টা | '
+                    f'লম্বা={len(_body)} | চাবির লম্বা={len(udp_key_bytes)} | '
+                    f'আসল শুরু={_body[:14].hex()} | '
+                    f'{_trial_state_decodings(_body, udp_key_bytes)}'
+                )
             if _now_log - move_state.last_server_log_at >= 10.0:
                 move_state.last_server_log_at = _now_log
                 _cmd_name = MESSAGE_ID_TO_NAME.get(cmd, 'অজানা')
