@@ -2263,7 +2263,7 @@ def _sync_decode_packet(packet, key, mask=None, needed_cmds=None):
             if cmd in (MSG_PLAYER_STATE_SYNC, 2001, 20001) and not (f['flags'] & 17):
                 flen = f['length']
                 if flen < 16 or data[hdr_len] != 0 or data[hdr_len + 1] != 2:
-                    return {'kind': kind, 'layout': layout, 'headerLen': hdr_len, 'msgKey': data[0], 'cmd': cmd, 'flags': f['flags'], 'sendOption': f['sendOption'], 'orderId': f.get('orderId'), 'length': flen, 'content': b'', 'crcOk': True, 'score': 2, 'total': n}
+                    return {'kind': kind, 'layout': layout, 'headerLen': hdr_len, 'msgKey': data[0], 'cmd': cmd, 'flags': f['flags'], 'sendOption': f['sendOption'], 'orderId': f.get('orderId'), 'length': flen, 'content': data[hdr_len:hdr_len + flen], 'crcOk': True, 'score': 2, 'total': n}
         if crc_ok is None:
             crc_ok = (data[1] & 127) == _sync_crc7_buff(0, memoryview(data)[2:])
         body = data[hdr_len:hdr_len + f['length']]
@@ -2629,6 +2629,8 @@ class MoveState:
         self.last_server_len = 0
         self.last_server_log_at = 0.0
         self.position_known = False
+        self.state_samples = {}
+        self.last_state_reject = 'এখনো নিজের জায়গার খবর আসেনি'
 
     def diagnostics(self):
         top = ', '.join((f'{c}x{n}' for c, n in self.cmd_counts.most_common(10))) or 'none'
@@ -2640,8 +2642,15 @@ class MoveState:
             oid = frame['orderId']
             if frame['cmd'] == 130 or self.pending_ack is None or (oid - self.pending_ack & 65535 < 32768):
                 self.pending_ack = oid
+        if frame['cmd'] in (2001, 20001, 20012, 20038):
+            _content = frame.get('content') or b''
+            self.state_samples[frame['cmd']] = (
+                frame.get('flags', 0), len(_content), _content[:16].hex() or 'খালি'
+            )
         if frame['cmd'] in (MSG_PLAYER_STATE_SYNC, 2001, 20001) and not (frame.get('flags', 0) & 17):
             self._on_own_state(frame['content'] or b'')
+        elif frame['cmd'] in (MSG_PLAYER_STATE_SYNC, 2001, 20001):
+            self.last_state_reject = f"flags={frame.get('flags', 0)} বলে বাদ দেওয়া হয়েছে"
         elif frame['cmd'] == 3:
             c = frame['content'] or b''
             if len(c) >= 4:
@@ -2651,6 +2660,8 @@ class MoveState:
 
     def _on_own_state(self, content):
         if not content or len(content) < 16 or content[0] != 0 or content[1] != 2:
+            _head = content[:8].hex() if content else 'খালি'
+            self.last_state_reject = f'শুরু মেলেনি (লম্বা={len(content or b"")}, শুরু={_head})'
             return
         if self.slot is not None and self.server_pos is not None:
             now_p = time.monotonic()
@@ -2663,9 +2674,11 @@ class MoveState:
             v = read_varints(content)
         except Exception:
             self.last_2001_head = f'unparseable {content[:12].hex()}'
+            self.last_state_reject = 'সংখ্যাগুলো পড়া যায়নি'
             return
         self.last_2001_head = v[:4]
         if len(v) < 16 or v[0] != 0 or v[1] != 2:
+            self.last_state_reject = f'সংখ্যা কম বা শুরু ভুল (মোট সংখ্যা={len(v)}, প্রথমগুলো={v[:4]})'
             return
         self.slot = v[2]
         self.server_pos = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]))
@@ -2673,6 +2686,7 @@ class MoveState:
         self.server_physx_state = v[14]
         self.server_update_seq += 1
         self.position_known = True
+        self.last_state_reject = 'ঠিক আছে, জায়গা পাওয়া গেছে'
 
 _LIVE_UDP_GAMES = 0
 _GLOBAL_SHARD_LIVE = 0
@@ -2872,7 +2886,7 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             state.movement_send_errors += 1
             if DEBUG_TEAM_PACKETS:
                 print_warning(f'[MOVE]{label} send err: {e}')
-        if now - state.last_movement_log_at >= 5.0:
+        if now - state.last_movement_log_at >= 10.0:
             state.last_movement_log_at = now
             _known = 'হ্যাঁ' if state.position_known else 'না (অনুমান করে পাঠাচ্ছে)'
             print_info(
@@ -2954,7 +2968,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             if not frame:
                 move_state.undecoded += 1
                 _now_log = time.time()
-                if _now_log - move_state.last_server_log_at >= 5.0:
+                if _now_log - move_state.last_server_log_at >= 10.0:
                     move_state.last_server_log_at = _now_log
                     print_warning(
                         f'[SERVER উত্তর #{match_index}] উত্তর এসেছে কিন্তু বোঝা যায়নি | '
@@ -2973,16 +2987,22 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                 pass
             cmd = frame['cmd']
             _now_log = time.time()
-            if _now_log - move_state.last_server_log_at >= 5.0:
+            if _now_log - move_state.last_server_log_at >= 10.0:
                 move_state.last_server_log_at = _now_log
                 _cmd_name = MESSAGE_ID_TO_NAME.get(cmd, 'অজানা')
                 _top = ', '.join((f'{c} নম্বর x{n}' for c, n in move_state.cmd_counts.most_common(5))) or 'নেই'
+                _samples = '; '.join((
+                    f'{c} নম্বর: flags={s[0]}, লম্বা={s[1]}, শুরু={s[2]}'
+                    for c, s in sorted(move_state.state_samples.items())
+                )) or 'এখনো আসেনি'
                 print_info(
                     f'[SERVER উত্তর #{match_index}] শেষ উত্তর: {cmd} নম্বর ({_cmd_name}), {len(resp)} বাইট | '
                     f'মোট উত্তর: {move_state.server_packets}টি | বেশি আসা উত্তর: {_top} | '
                     f'server-এর বলা bot-এর জায়গা: {move_state.server_pos} | '
                     f'অবস্থা নম্বর: {move_state.server_physx_state} | '
-                    f'movement request পাঠানো হয়েছে: {move_state.movement_sent} বার'
+                    f'movement request পাঠানো হয়েছে: {move_state.movement_sent} বার | '
+                    f'জায়গার খবরের নমুনা: {_samples} | '
+                    f'জায়গা না-পাওয়ার কারণ: {move_state.last_state_reject}'
                 )
             if cmd in (20000, 20001, 20011, 20038):
                 move_state.sync_time_cmd = 20000
