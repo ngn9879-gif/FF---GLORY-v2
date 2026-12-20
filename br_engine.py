@@ -2601,33 +2601,116 @@ AUTO_MOVE_TURN_PER_TICK = 18.0
 AUTO_MOVE_RADIUS = 2500.0
 ENABLE_LEGACY_ANTI_AFK_FIRE = True
 
-def _trial_state_decodings(content, key):
-    """Try candidate unwrapping rules on a flags=16 player-state body.
+_M64 = (1 << 64) - 1
 
-    Log-only diagnostic: returns a short summary of each candidate head and
-    its first varints, so we can see which rule yields a sane slot/position.
-    Never logs the key itself.
+def _rotl64(x, b):
+    return ((x << b) | (x >> (64 - b))) & _M64
+
+def _sipround(v0, v1, v2, v3):
+    v0 = (v0 + v1) & _M64; v1 = _rotl64(v1, 13); v1 ^= v0; v0 = _rotl64(v0, 32)
+    v2 = (v2 + v3) & _M64; v3 = _rotl64(v3, 16); v3 ^= v2
+    v0 = (v0 + v3) & _M64; v3 = _rotl64(v3, 21); v3 ^= v0
+    v2 = (v2 + v1) & _M64; v1 = _rotl64(v1, 17); v1 ^= v2; v2 = _rotl64(v2, 32)
+    return v0, v1, v2, v3
+
+def _siphash(k0, k1, head, msg, c_rounds, d_rounds):
+    """FF client SipHash: head absorbed as first block (== SipHash(head_le||msg))."""
+    v0 = k0 ^ 0x736f6d6570736575
+    v1 = k1 ^ 0x646f72616e646f6d
+    v2 = k0 ^ 0x6c7967656e657261
+    v3 = k1 ^ 0x7465646279746573
+    v3 ^= head
+    for _ in range(c_rounds):
+        v0, v1, v2, v3 = _sipround(v0, v1, v2, v3)
+    v0 ^= head
+    n = len(msg)
+    i = 0
+    while i + 8 <= n:
+        m = struct.unpack_from('<Q', msg, i)[0]
+        v3 ^= m
+        for _ in range(c_rounds):
+            v0, v1, v2, v3 = _sipround(v0, v1, v2, v3)
+        v0 ^= m
+        i += 8
+    b = ((n + 8) & 0xff) << 56
+    for j in range(i, n):
+        b |= msg[j] << (8 * (j - i))
+    v3 ^= b
+    for _ in range(c_rounds):
+        v0, v1, v2, v3 = _sipround(v0, v1, v2, v3)
+    v0 ^= b
+    v2 ^= 0xff
+    for _ in range(d_rounds):
+        v0, v1, v2, v3 = _sipround(v0, v1, v2, v3)
+    return v0 ^ v1 ^ v2 ^ v3
+
+def _load_xor_subkeys(key):
+    w0, w1, w2, w3 = struct.unpack_from('<4I', key, 0)
+    k0 = w0 | (w1 << 32)
+    k1 = w2 | (w3 << 32)
+    return (
+        _siphash(k0, k1, 0x0000000158454e43, b'', 2, 4),
+        _siphash(k0, k1, 0x0000000258454e43, b'', 2, 4),
+        _siphash(k0, k1, 0x00000001584d4143, b'', 2, 4),
+        _siphash(k0, k1, 0x00000002584d4143, b'', 2, 4),
+    )
+
+def _xor_cipher_decrypt(key, cmd, body):
+    """flags=16 (XOR) body: nonce_u32_le || ciphertext || tag_u32_le.
+
+    Returns (plaintext_or_None_on_tag_fail, nonce). Rule reverse-engineered
+    from FF 1.135.1 (OB56) NetworkCryptologyUtil.XorDecrypt.
+    """
+    if not key or len(key) < 16 or not body or len(body) < 8:
+        return None, None
+    nonce = struct.unpack_from('<I', body, 0)[0]
+    ct = body[4:-4]
+    tag_stored = struct.unpack_from('<I', body, len(body) - 4)[0]
+    enc0, enc1, mac0, mac1 = _load_xor_subkeys(key)
+    head = (nonce & 0xffffffff) | (((cmd & 0xffff) | ((len(ct) & 0xffff) << 16)) << 32)
+    tag64 = _siphash(mac0, mac1, head, ct, 1, 3)
+    if ((tag64 & 0xffffffff) ^ (tag64 >> 32)) != tag_stored:
+        return None, nonce
+    x = _siphash(enc0, enc1, head, b'', 2, 4) or 0x9e3779b97f4a7c15
+    out = bytearray(len(ct))
+    i = 0
+    while i < len(ct):
+        x ^= x >> 12
+        x ^= (x << 25) & _M64
+        x ^= x >> 27
+        ks = (x * 0x2545f4914f6cdd1d) & _M64
+        for j in range(8):
+            if i >= len(ct):
+                break
+            out[i] = ct[i] ^ ((ks >> (8 * j)) & 0xff)
+            i += 1
+    return bytes(out), nonce
+
+def _trial_state_decodings(content, key, cmd=20001):
+    """Log-only test: open a flags=16 player-state body with the real XOR rule.
+
+    Reports whether the verification tag matches (i.e. whether udp_key is the
+    right key) and, if so, the first varints so slot/position layout can be
+    confirmed. Never logs the key itself. Movement is not changed.
     """
     if not content:
         return 'খালি'
-    cands = []
-    if key:
-        cands.append(('চাবি-ঘুরিয়ে', bytes((b ^ key[i % len(key)]) for i, b in enumerate(content))))
-        cands.append(('এক-চাবি', bytes((b ^ key[0]) for b in content)))
-        if len(content) >= 8:
-            try:
-                cands.append(('তালা', _sync_tea_cbc_decrypt(content[:len(content) // 8 * 8], key)))
-            except Exception:
-                pass
-    parts = []
-    for name, body in cands:
-        try:
-            nums = read_varints(body)[:6]
-        except Exception:
-            nums = 'পড়া যায়নি'
-        parts.append(f'{name}: {body[:14].hex()} সংখ্যা={nums}')
-    return ' | '.join(parts) or 'চাবি নেই'
-
+    if not key or len(key) < 16:
+        return 'চাবি নেই বা ছোট'
+    try:
+        plain, nonce = _xor_cipher_decrypt(key, cmd, content)
+    except Exception as exc:
+        return f'আসল নিয়মে খুলতে গিয়ে ভুল: {type(exc).__name__}'
+    if plain is None:
+        return f'যাচাই সিল মেলেনি (nonce={nonce:#010x}) — এই চাবি দিয়ে খোলে না, আলাদা চাবি লাগতে পারে'
+    try:
+        nums = read_varints(plain)[:16]
+    except Exception:
+        nums = 'পড়া যায়নি'
+    return (
+        f'যাচাই সিল মিলেছে (nonce={nonce:#010x}) | খোলা খবরের লম্বা={len(plain)} | '
+        f'খোলা শুরু={plain[:24].hex()} | সংখ্যা={nums}'
+    )
 
 class MoveState:
 
@@ -3023,7 +3106,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     f'[পরীক্ষা #{match_index}] {cmd} নম্বর জায়গার খবর খোলার চেষ্টা | '
                     f'লম্বা={len(_body)} | চাবির লম্বা={len(udp_key_bytes)} | '
                     f'আসল শুরু={_body[:14].hex()} | '
-                    f'{_trial_state_decodings(_body, udp_key_bytes)}'
+                    f'{_trial_state_decodings(_body, udp_key_bytes, cmd)}'
                 )
             if _now_log - move_state.last_server_log_at >= 10.0:
                 move_state.last_server_log_at = _now_log
