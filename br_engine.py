@@ -2922,6 +2922,13 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
         def _on_datagram(resp, saddr):
             nonlocal last_activity, last_game_activity, has_seen_game_sync, consecutive_resets, ack_state, hello_acked, hello_acked_at, join_match_rcv, rudp_highest_oid, completed, local_closed
             global _ZONE_CAP_LOGGED
+            
+            # --- নতুন লগ কোড শুরু ---
+            if len(resp) > 0:
+                print_colored(f"[DEBUG] সার্ভার থেকে ডাটা পেয়েছি! সাইজ: {len(resp)} বাইট", Colors.CYAN)
+                print_colored(f"[RAW DATA] {resp.hex()}", Colors.YELLOW)
+            # --- নতুন লগ কোড শেষ ---
+
             if local_closed or not resp:
                 return
             _want_cmds = _UDP_ZONE_CAPTURE_CMDS if (CAPTURE_SAFEZONE_PACKETS and match_index == 1 and _ZONE_CAP_LOGGED < 12) else _UDP_NEEDED_CMDS
